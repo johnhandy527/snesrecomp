@@ -117,8 +117,10 @@ void snes_netplay_rb_trace_event(const char *event, uint32_t tick, int slot,
         snprintf(type, sizeof(type), "disconnect");
         s_trace_was_disconnected = 1;
     } else if (strcmp(ev, "session_stop") == 0) snprintf(type, sizeof(type), "session_stopped");
+    /* Zero is the driver's "no shared frontier yet" sentinel, not a
+     * confirmed frame-zero watermark. Never compare predicted checkpoints. */
     if (strcmp(ev, "state_digest") == 0)
-        confirmed = tick <= confirmed_through;
+        confirmed = confirmed_through > 0u && tick <= confirmed_through;
     rb_trace_escape(role, sizeof(role), s_trace_role);
     rb_trace_escape(session, sizeof(session), s_trace_session);
     rb_trace_escape(msg, sizeof(msg), detail);
