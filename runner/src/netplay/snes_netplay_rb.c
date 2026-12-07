@@ -415,9 +415,14 @@ static void rb_host_neutral(void *ctx, int slot, RNetRbFrame *out)
 static void rb_host_admit_sample(void *ctx, int slot, uint32_t tick,
                                  const RNetInputSample *in)
 {
+    uint16_t buttons = 0;
     (void)ctx;
-    (void)tick;
-    if (slot == 0 && in->size >= 4) {
+    if (in && in->size >= 2)
+        buttons = (uint16_t)(in->bytes[0] | ((uint16_t)in->bytes[1] << 8));
+    snes_netplay_rb_trace_event("input_sample_admitted", tick, slot,
+                                buttons & RB_BUTTON_MASK, 0, 0, 0,
+                                "authoritative live input sample");
+    if (slot == 0 && in && in->size >= 4) {
         g_rb.sync_bytes[0] = in->bytes[2];
         g_rb.sync_bytes[1] = in->bytes[3];
         g_rb.sync_valid = 1;
