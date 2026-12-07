@@ -66,6 +66,9 @@ static uint64_t s_trace_seq;
 static uint32_t s_trace_rollback_depth;
 static uint32_t s_trace_mismatch_tick, s_trace_load_tick, s_trace_target_tick, s_trace_epoch;
 static uint32_t s_trace_digest_wram, s_trace_digest_apu, s_trace_digest_ppu;
+static uint32_t s_trace_initial_digest;
+static int s_trace_connected_once, s_trace_was_disconnected;
+static const char s_trace_build_id[] = __DATE__ " " __TIME__;
 static uint64_t s_trace_resim_start, s_trace_resim_delta;
 
 static void rb_trace_escape(char *out, size_t cap, const char *in)
@@ -87,37 +90,64 @@ void snes_netplay_rb_trace_event(const char *event, uint32_t tick, int slot,
                                  uint32_t buttons, int predicted, int replay,
                                  uint32_t digest, const char *detail)
 {
-    char ev[64], role[24], session[80], msg[512];
+    char ev[64], type[64], role[24], session[80], msg[512], digest_hex[16];
+    uint32_t confirmed_through = g_rb.drv
+        ? rnet_rb_driver_confirmed_through(g_rb.drv) : 0u;
+    uint32_t from_frame = 0, to_frame = 0, through_frame = 0;
+    int confirmed = 0;
     if (!s_trace_file) return;
     rb_trace_escape(ev, sizeof(ev), event ? event : "event");
+    snprintf(type, sizeof(type), "%s", ev);
+    if (strcmp(ev, "session_start") == 0) snprintf(type, sizeof(type), "session_started");
+    else if (strcmp(ev, "input_local_sample") == 0) snprintf(type, sizeof(type), "input_sampled");
+    else if (strcmp(ev, "rollback_episode") == 0) {
+        snprintf(type, sizeof(type), "rollback");
+        from_frame = s_trace_target_tick;
+        to_frame = s_trace_load_tick;
+    } else if (strcmp(ev, "resim_end") == 0) {
+        snprintf(type, sizeof(type), "resimulation_complete");
+        from_frame = s_trace_load_tick;
+        through_frame = s_trace_target_tick;
+    } else if (strcmp(ev, "udp_connected") == 0) {
+        snprintf(type, sizeof(type), "%s",
+                 s_trace_connected_once && s_trace_was_disconnected ? "reconnect" : "connect");
+        s_trace_connected_once = 1;
+        s_trace_was_disconnected = 0;
+    } else if (strcmp(ev, "udp_disconnected") == 0) {
+        snprintf(type, sizeof(type), "disconnect");
+        s_trace_was_disconnected = 1;
+    } else if (strcmp(ev, "session_stop") == 0) snprintf(type, sizeof(type), "session_stopped");
+    if (strcmp(ev, "state_digest") == 0)
+        confirmed = tick <= confirmed_through;
     rb_trace_escape(role, sizeof(role), s_trace_role);
     rb_trace_escape(session, sizeof(session), s_trace_session);
     rb_trace_escape(msg, sizeof(msg), detail);
-    if (event && strcmp(event, "resim_begin") == 0)
-        s_trace_resim_start = g_rb.drv ? rnet_rb_driver_resim_ticks(g_rb.drv) : 0;
-    if (event && strcmp(event, "resim_end") == 0) {
-        uint64_t total = g_rb.drv ? rnet_rb_driver_resim_ticks(g_rb.drv) : 0;
-        s_trace_resim_delta = total >= s_trace_resim_start ? total - s_trace_resim_start : 0;
-        s_trace_rollback_depth = (uint32_t)s_trace_resim_delta;
-    }
+    snprintf(digest_hex, sizeof(digest_hex), "%08x", (unsigned)digest);
     fprintf(s_trace_file,
-        "{\"schema\":\"smw.rollback.trace.v1\",\"seq\":%llu,"
-        "\"t_ms\":%u,\"role\":\"%s\",\"session_id\":\"%s\","
-        "\"event\":\"%s\",\"tick\":%u,\"slot\":%d,"
-        "\"buttons\":%u,\"predicted\":%d,\"replay\":%d,"
-        "\"digest\":%u,\"digest_wram\":%u,\"digest_apu\":%u,"
-        "\"digest_ppu\":%u,\"confirmed_through\":%u,"
-        "\"rollback_depth\":%u,\"mismatch_tick\":%u,"
+        "{\"schema\":\"smw.rollback.trace.v1\",\"type\":\"%s\",\"event\":\"%s\","
+        "\"seq\":%llu,\"t_ms\":%u,\"role\":\"%s\",\"peer_id\":\"%s\","
+        "\"session_id\":\"%s\",\"protocol_version\":1,\"local_player\":%u,"
+        "\"remote_player\":%u,\"build_id\":\"%s\",\"initial_digest\":\"%08x\","
+        "\"frame\":%u,\"tick\":%u,\"slot\":%d,\"buttons\":%u,"
+        "\"input_mask\":%u,\"predicted\":%d,\"replay\":%d,"
+        "\"confirmed\":%s,\"confirmed_through\":%u,\"digest\":\"%s\","
+        "\"digest_value\":%u,\"digest_wram\":%u,\"digest_apu\":%u,"
+        "\"digest_ppu\":%u,\"rollback_depth\":%u,\"mismatch_tick\":%u,"
         "\"load_tick\":%u,\"target_tick\":%u,\"epoch\":%u,"
+        "\"from_frame\":%u,\"to_frame\":%u,\"through_frame\":%u,"
         "\"resim_ticks\":%llu,\"resim_delta\":%llu,\"detail\":\"%s\"}\n",
-        (unsigned long long)++s_trace_seq, (unsigned)rbe_mono_ms(), role,
-        session, ev, (unsigned)tick, slot, (unsigned)buttons, predicted,
-        replay, (unsigned)digest, (unsigned)s_trace_digest_wram,
+        type, ev, (unsigned long long)++s_trace_seq, (unsigned)rbe_mono_ms(),
+        role, role, session, strcmp(s_trace_role, "host") == 0 ? 1u : 2u,
+        strcmp(s_trace_role, "host") == 0 ? 2u : 1u, s_trace_build_id,
+        (unsigned)s_trace_initial_digest, (unsigned)tick, (unsigned)tick, slot,
+        (unsigned)buttons, (unsigned)buttons, predicted, replay,
+        confirmed ? "true" : "false", (unsigned)confirmed_through, digest_hex,
+        (unsigned)digest, (unsigned)s_trace_digest_wram,
         (unsigned)s_trace_digest_apu, (unsigned)s_trace_digest_ppu,
-        g_rb.drv ? rnet_rb_driver_confirmed_through(g_rb.drv) : 0u,
         (unsigned)s_trace_rollback_depth, (unsigned)s_trace_mismatch_tick,
         (unsigned)s_trace_load_tick, (unsigned)s_trace_target_tick,
-        (unsigned)s_trace_epoch,
+        (unsigned)s_trace_epoch, (unsigned)from_frame, (unsigned)to_frame,
+        (unsigned)through_frame,
         (unsigned long long)(g_rb.drv ? rnet_rb_driver_resim_ticks(g_rb.drv) : 0u),
         (unsigned long long)s_trace_resim_delta, msg);
     fflush(s_trace_file);
@@ -132,6 +162,9 @@ void snes_netplay_rb_trace_configure(const char *path, const char *role,
     snprintf(s_trace_session, sizeof(s_trace_session), "%s",
              session_id && session_id[0] ? session_id : "0");
     s_trace_seq = 0;
+    s_trace_connected_once = 0;
+    s_trace_was_disconnected = 0;
+    s_trace_initial_digest = snes_state_digest(SNES_DIGEST_PART_MASTER);
     s_trace_file = fopen(path, "wb");
     if (s_trace_file) {
         setvbuf(s_trace_file, NULL, _IOLBF, 0);
