@@ -105,8 +105,11 @@ void snes_netplay_rb_trace_event(const char *event, uint32_t tick, int slot,
         "\"t_ms\":%u,\"role\":\"%s\",\"session_id\":\"%s\","
         "\"event\":\"%s\",\"tick\":%u,\"slot\":%d,"
         "\"buttons\":%u,\"predicted\":%d,\"replay\":%d,"
-        "\"digest\":%u,\"confirmed_through\":%u,"
-        "\"resim_ticks\":%llu,\"detail\":\"%s\"}\n",
+        "\"digest\":%u,\"digest_wram\":%u,\"digest_apu\":%u,"
+        "\"digest_ppu\":%u,\"confirmed_through\":%u,"
+        "\"rollback_depth\":%u,\"mismatch_tick\":%u,"
+        "\"load_tick\":%u,\"target_tick\":%u,\"epoch\":%u,"
+        "\"resim_ticks\":%llu,\"resim_delta\":%llu,\"detail\":\"%s\"}\n",
         (unsigned long long)++s_trace_seq, (unsigned)rbe_mono_ms(), role,
         session, ev, (unsigned)tick, slot, (unsigned)buttons, predicted,
         replay, (unsigned)digest, (unsigned)s_trace_digest_wram,
