@@ -58,6 +58,79 @@ static struct {
     int      saved_disable_render;
 } g_rb;
 
+/* Per-device JSONL trace. Rollback callbacks execute on the simulation thread. */
+static FILE *s_trace_file;
+static char s_trace_role[16] = "unknown";
+static char s_trace_session[64] = "0";
+static uint64_t s_trace_seq;
+
+static void rb_trace_escape(char *out, size_t cap, const char *in)
+{
+    size_t n = 0;
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!in) return;
+    while (*in && n + 2 < cap) {
+        unsigned char c = (unsigned char)*in++;
+        if (c == '"' || c == '\\') { out[n++] = '\\'; out[n++] = (char)c; }
+        else if (c == '\n' || c == '\r' || c == '\t') out[n++] = ' ';
+        else if (c >= 0x20) out[n++] = (char)c;
+    }
+    out[n] = '\0';
+}
+
+void snes_netplay_rb_trace_event(const char *event, uint32_t tick, int slot,
+                                 uint32_t buttons, int predicted, int replay,
+                                 uint32_t digest, const char *detail)
+{
+    char ev[64], role[24], session[80], msg[512];
+    if (!s_trace_file) return;
+    rb_trace_escape(ev, sizeof(ev), event ? event : "event");
+    rb_trace_escape(role, sizeof(role), s_trace_role);
+    rb_trace_escape(session, sizeof(session), s_trace_session);
+    rb_trace_escape(msg, sizeof(msg), detail);
+    fprintf(s_trace_file,
+        "{\"schema\":\"smw.rollback.trace.v1\",\"seq\":%llu,"
+        "\"t_ms\":%u,\"role\":\"%s\",\"session_id\":\"%s\","
+        "\"event\":\"%s\",\"tick\":%u,\"slot\":%d,"
+        "\"buttons\":%u,\"predicted\":%d,\"replay\":%d,"
+        "\"digest\":%u,\"confirmed_through\":%u,"
+        "\"resim_ticks\":%llu,\"detail\":\"%s\"}\n",
+        (unsigned long long)++s_trace_seq, (unsigned)rbe_mono_ms(), role,
+        session, ev, (unsigned)tick, slot, (unsigned)buttons, predicted,
+        replay, (unsigned)digest,
+        g_rb.drv ? rnet_rb_driver_confirmed_through(g_rb.drv) : 0u,
+        (unsigned long long)(g_rb.drv ? rnet_rb_driver_resim_ticks(g_rb.drv) : 0u),
+        msg);
+    fflush(s_trace_file);
+}
+
+void snes_netplay_rb_trace_configure(const char *path, const char *role,
+                                     const char *session_id)
+{
+    if (!path || !path[0]) return;
+    if (s_trace_file) { fclose(s_trace_file); s_trace_file = NULL; }
+    snprintf(s_trace_role, sizeof(s_trace_role), "%s", role && role[0] ? role : "unknown");
+    snprintf(s_trace_session, sizeof(s_trace_session), "%s",
+             session_id && session_id[0] ? session_id : "0");
+    s_trace_seq = 0;
+    s_trace_file = fopen(path, "wb");
+    if (s_trace_file) {
+        setvbuf(s_trace_file, NULL, _IOLBF, 0);
+        snes_netplay_rb_trace_event("trace_open", 0, -1, 0, 0, 0, 0, path);
+    }
+}
+
+void snes_netplay_rb_trace_close(void)
+{
+    if (!s_trace_file) return;
+    snes_netplay_rb_trace_event("trace_close", snes_netplay_rb_sim_tick(),
+                                -1, 0, 0, 0, 0, "trace closed");
+    fclose(s_trace_file);
+    s_trace_file = NULL;
+}
+
+
 /* ── env ─────────────────────────────────────────────────────────────── */
 
 static int rb_env_int(const char *name, const char *generic, int def, int lo, int hi)
@@ -197,11 +270,14 @@ static void rb_host_publish(void *ctx, uint32_t tick, const RNetRbFrame *rows,
 {
     int i;
     (void)ctx;
-    (void)replay;
     for (i = 0; i < slots && i < RB_MAX_SLOTS; ++i)
         g_rb.resolved[i] = rows[i].buttons & RB_BUTTON_MASK;
     if (g_rb.b.publish)
         g_rb.b.publish(tick, g_rb.resolved, slots);
+    for (i = 0; i < slots && i < RB_MAX_SLOTS; ++i)
+        snes_netplay_rb_trace_event("input_resolved", tick, i,
+            g_rb.resolved[i], rows[i].is_predicted ? 1 : 0, replay, 0,
+            replay ? "rollback replay row" : "live admitted row");
     if (g_rb.sync_valid && g_rb.b.apply_sync_bytes)
         g_rb.b.apply_sync_bytes(g_rb.sync_bytes);
 }
@@ -238,6 +314,8 @@ static void rb_host_resim_begin(void *ctx)
 {
     (void)ctx;
     g_rb.resim_audio_cursor = RtlAudioProducerCursor();
+    snes_netplay_rb_trace_event("resim_begin", snes_netplay_rb_sim_tick(),
+                                -1, 0, 0, 1, 0, "rollback replay started");
     if (g_snes) {
         RtlApuLock();
         dsp_suspend_output_filter(g_snes->apu->dsp, true);
@@ -251,6 +329,8 @@ static void rb_host_resim_end(void *ctx)
 {
     (void)ctx;
     RtlAudioRewindProducer(g_rb.resim_audio_cursor);
+    snes_netplay_rb_trace_event("resim_end", snes_netplay_rb_sim_tick(),
+                                -1, 0, 0, 1, 0, "rollback replay finished");
     if (g_snes) {
         RtlApuLock();
         dsp_suspend_output_filter(g_snes->apu->dsp, false);
@@ -379,6 +459,22 @@ static void rb_host_return_to_lobby(void *ctx)
 {
     (void)ctx;
     snes_netplay_request_return_to_lobby();
+}
+
+
+static void rb_host_log(void *ctx, const char *line)
+{
+    const char *event = "rollback_driver";
+    (void)ctx;
+    if (line && strstr(line, "RESIM episode")) event = "rollback_episode";
+    else if (line && strstr(line, "RB abort")) event = "rollback_abort";
+    else if (line && strstr(line, "FORK")) event = "state_fork";
+    else if (line && strstr(line, "RB follow")) event = "rollback_follow";
+    else if (line && strstr(line, "RB tip-extend")) event = "rollback_tip_extend";
+    else if (line && strstr(line, "RB chain")) event = "digest_chain";
+    snes_netplay_rb_trace_event(event, snes_netplay_rb_sim_tick(), -1,
+                                0, 0, g_rb.drv ? rnet_rb_driver_in_resim(g_rb.drv) : 0,
+                                0, line);
 }
 
 static uint32_t rb_host_now_ms(void *ctx)
@@ -526,6 +622,7 @@ int snes_netplay_rb_start(void)
     host.boot_digest_noted = &rb_host_boot_digest_noted;
     host.request_return_to_lobby = &rb_host_return_to_lobby;
     host.now_ms = &rb_host_now_ms;
+    host.log = &rb_host_log;
 
     if (!rnet_rb_driver_start(drv, &cfg, &host)) {
         rbe_snap_ring_destroy(g_rb.snaps);
@@ -572,7 +669,12 @@ int snes_netplay_rb_poll_admit(void)
 
 void snes_netplay_rb_finish_frame(void)
 {
+    uint32_t tick = rnet_rb_driver_sim_tick(g_rb.drv);
+    SnesStateDigestParts parts;
+    snes_state_digest_parts(&parts);
     rnet_rb_driver_finish_frame(g_rb.drv);
+    snes_netplay_rb_trace_event("state_digest", tick, -1, 0, 0, 0,
+                                parts.master, "post-simulation frame digest");
 }
 
 /* ── diagnostics ─────────────────────────────────────────────────────── */
