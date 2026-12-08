@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include <time.h>
+#include <stdint.h>
 #else
 #include "desktop/sdl_compat.h"
 #endif
