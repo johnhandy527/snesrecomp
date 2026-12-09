@@ -1,3 +1,7 @@
+#if SNESRECOMP_IOS_NATIVE_HOST && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 /* Shared Gameplay Diagnostics recorder and playback; see replay_session.h.
  * Generalized from Super Metroid's sm_replay.c (itself adapted from the MMX
  * recorder). The replay writer owns disk I/O and hashes immutable frame
