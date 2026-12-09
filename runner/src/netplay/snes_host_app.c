@@ -167,7 +167,12 @@ static void barrier_soft_exit(int from_lobby, int *running, const char *origin,
                               int *desync_logged, int *wait_logged)
 {
   starv_reset();
-  snes_netplay_soft_exit_to_lobby(origin, from_lobby);
+  /* Stop the active transport before returning to the launcher. Preserve the
+   * reason for lobby-launched sessions so the waiting room can explain why
+   * the match ended. The netplay API exposes shutdown + lobby error separately. */
+  if (from_lobby && origin && origin[0])
+    snes_host_lobby_set_runtime_error(origin);
+  snes_netplay_shutdown();
   snes_netplay_connect_wait_reset();
   if (desync_logged)
     *desync_logged = 0;
@@ -212,8 +217,6 @@ static int barrier_refused(int from_lobby, int *running, int *desync_logged,
           "snes_netplay: match refused (%s) at sim=%u — leaving the match%s\n",
           why, (unsigned)snes_netplay_sim_tick(),
           from_lobby ? "; returning both players to the lobby" : "");
-  if (from_lobby)
-    snes_host_lobby_set_runtime_error(why);
   barrier_soft_exit(from_lobby, running, why, desync_logged, wait_logged);
   return 1;
 }
