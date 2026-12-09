@@ -69,7 +69,26 @@ static inline const char *snes_netplay_rb_stall_tag(void) { return "none"; }
 #endif
 #include "snes_lobby_client.h"
 #endif
+#if SNESRECOMP_IOS_NATIVE_HOST
+#include <time.h>
+static uint32_t np_host_ticks(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+    return (uint32_t)((uint64_t)now.tv_sec * 1000u +
+                      (uint64_t)now.tv_nsec / 1000000u);
+}
+static void np_host_delay(uint32_t milliseconds) {
+    struct timespec delay = {
+        (time_t)(milliseconds / 1000u),
+        (long)(milliseconds % 1000u) * 1000000L
+    };
+    (void)nanosleep(&delay, NULL);
+}
+#else
 #include "desktop/sdl_compat.h"
+static uint32_t np_host_ticks(void) { return (uint32_t)SDL_GetTicks(); }
+static void np_host_delay(uint32_t milliseconds) { SDL_Delay(milliseconds); }
+#endif
 #endif
 
 void snes_netplay_config_defaults(SnesNetplayConfig *cfg)
@@ -360,12 +379,19 @@ static int g_np_rollback;
 
 static uint64_t np_diagnostic_clock_ms(void)
 {
+#if SNESRECOMP_IOS_NATIVE_HOST
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+    return (uint64_t)now.tv_sec * 1000u +
+           (uint64_t)now.tv_nsec / 1000000u;
+#else
     uint64_t counter = SDL_GetPerformanceCounter();
     uint64_t frequency = SDL_GetPerformanceFrequency();
     /* Divide first so a long machine uptime cannot overflow counter*1000. */
     return frequency ? (counter / frequency) * 1000u +
                        (counter % frequency) * 1000u / frequency
-                     : (uint64_t)SDL_GetTicks();
+                     : (uint64_t)np_host_ticks();
+#endif
 }
 
 static void np_diagnostic_slow(const char *kind, const char *operation,
@@ -530,7 +556,7 @@ int snes_netplay_connect_timed_out(uint32_t timeout_ms)
         g_connect_wait_started_ms = 0;
         return 0;
     }
-    now = SDL_GetTicks();
+    now = np_host_ticks();
     if (!g_connect_wait_started_ms)
         g_connect_wait_started_ms = now ? now : 1u;
     return (uint32_t)(now - g_connect_wait_started_ms) >= timeout_ms;
@@ -1001,7 +1027,7 @@ int snes_netplay_start(const SnesNetplayConfig *cfg)
                 if (tc && tc->valid)
                     break;
                 snes_lobby_pump();
-                SDL_Delay(10);
+                np_host_delay(10);
             }
         }
         {
@@ -1334,7 +1360,7 @@ static int np_load_cooldown_active(void)
     uint32_t now;
     if (!g_np.load_cooldown_until_ms)
         return 0;
-    now = SDL_GetTicks();
+    now = np_host_ticks();
     if ((int32_t)(now - g_np.load_cooldown_until_ms) >= 0) {
         g_np.load_cooldown_until_ms = 0;
         return 0;
@@ -1389,7 +1415,7 @@ static void np_commit_load_sync(void)
     g_np.staged_valid = 0;
     g_np.load_applied_local = 0;
     g_np.xfer = NP_XFER_NONE;
-    g_np.load_cooldown_until_ms = SDL_GetTicks() + NP_LOAD_COOLDOWN_MS;
+    g_np.load_cooldown_until_ms = np_host_ticks() + NP_LOAD_COOLDOWN_MS;
     if (!g_np.load_cooldown_until_ms)
         g_np.load_cooldown_until_ms = 1;
     fprintf(stderr, "snes_netplay: load sync committed (hard_resync)\n");
@@ -1672,7 +1698,7 @@ static int np_ctl(int cmd, uint32_t arg)
         return 0;
     g_np.menu_cmd = cmd;
     g_np.menu_arg = arg;
-    g_np.menu_started_ms = SDL_GetTicks();
+    g_np.menu_started_ms = np_host_ticks();
     return 1;
 }
 
@@ -1696,7 +1722,7 @@ static int np_send_to(rnet_u8 op, int slot, const uint8_t *blob, size_t size, rn
     for (seat = 0; seat < SNES_NETPLAY_MAX_SLOTS; ++seat)
         if ((expect & (1u << seat)) && !(mismatch & (1u << seat)))
             (void)rnet_session_state_drop_peer(g_np.session, seat);
-    g_np.menu_started_ms = SDL_GetTicks();
+    g_np.menu_started_ms = np_host_ticks();
     return 1;
 }
 
@@ -1822,7 +1848,7 @@ static void np_menu_host_next(void)
             g_np.menu_pending_op = 0;
             return;
         }
-        g_np.menu_started_ms = SDL_GetTicks();
+        g_np.menu_started_ms = np_host_ticks();
         g_np.menu = NP_MENU_FILE_VERIFY;
         return;
     case NP_CMD_RESUME:
@@ -1850,7 +1876,7 @@ static void np_menu_host_cmd_done(int all_ok)
             np_menu_fail("save verify probe");
             return;
         }
-        g_np.menu_started_ms = SDL_GetTicks();
+        g_np.menu_started_ms = np_host_ticks();
         g_np.menu = NP_MENU_FILE_VERIFY;
         return;
     case NP_CMD_LOAD:
@@ -1881,7 +1907,7 @@ static void np_menu_drive(void)
     rnet_u32 mismatch;
     if (g_np.menu == NP_MENU_OFF || g_np.local_slot != 0) return;
     if (g_np.menu != NP_MENU_READY &&
-        (uint32_t)(SDL_GetTicks() - g_np.menu_started_ms) > NP_MENU_TIMEOUT_MS) {
+        (uint32_t)(np_host_ticks() - g_np.menu_started_ms) > NP_MENU_TIMEOUT_MS) {
         np_menu_fail("timeout");
         return;
     }
@@ -1890,7 +1916,7 @@ static void np_menu_drive(void)
         if (!rnet_session_state_probe_take_reply(g_np.session, &match)) return;
         rnet_session_state_probe_finish(g_np.session);
         g_np.menu = NP_MENU_APPROACH;
-        g_np.menu_started_ms = SDL_GetTicks();
+        g_np.menu_started_ms = np_host_ticks();
         return;
     case NP_MENU_APPROACH:
         if (!np_menu_settled()) return;
@@ -1910,7 +1936,7 @@ static void np_menu_drive(void)
             np_menu_fail("verify probe"); return;
         }
         g_np.menu = NP_MENU_VERIFY;
-        g_np.menu_started_ms = SDL_GetTicks();
+        g_np.menu_started_ms = np_host_ticks();
         return;
     }
     case NP_MENU_VERIFY:
@@ -2020,7 +2046,7 @@ static int np_menu_guest_cmd(uint32_t crc)
         ++g_np.menu_serial;
         g_np.menu = NP_MENU_APPROACH;
         g_np.menu_reset_epoch = 0;
-        g_np.menu_started_ms = SDL_GetTicks();
+        g_np.menu_started_ms = np_host_ticks();
         np_menu_set_hold(arg);
         fprintf(stderr, "snes_netplay: menu serial=%u hold at tick %u (sim %u%s)\n",
                 g_np.menu_serial, (unsigned)arg, (unsigned)snes_netplay_sim_tick(),
@@ -2645,7 +2671,7 @@ void snes_netplay_diag_tick(void)
     if (!g_diag_summary_written && !np_diag_path_ready(&st))
         return;
 
-    now = SDL_GetTicks();
+    now = np_host_ticks();
     if (g_diag_last_write_ms &&
         (uint32_t)(now - g_diag_last_write_ms) < np_diag_interval_ms() &&
         g_diag_summary_written)
