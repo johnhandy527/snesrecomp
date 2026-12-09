@@ -78,7 +78,9 @@
 #endif
 #endif
 
+#if !SNESRECOMP_IOS_NATIVE_HOST
 #include "desktop/sdl_compat.h"
+#endif
 
 /* ── Ring storage ───────────────────────────────────────────────────── */
 
@@ -326,6 +328,15 @@ static void dump_os_json(FILE *f) {
 #endif
 }
 
+#if SNESRECOMP_IOS_NATIVE_HOST
+static void dump_sdl_json(FILE *f) {
+    /* Native UIKit builds use Metal and AVAudioEngine, not SDL. Keep the
+     * report schema stable while naming the real host backends. */
+    fprintf(f,
+        "  \"sdl\": {\"compiled\": \"not-used\", \"linked\": \"not-used\","
+        " \"video_driver\": \"Metal\", \"audio_driver\": \"AVAudioEngine\"},\n");
+}
+#else
 static void dump_sdl_json(FILE *f) {
 #if SNESRECOMP_SDL3
     const int compiled = SDL_VERSION;
@@ -353,6 +364,8 @@ static void dump_sdl_json(FILE *f) {
         linked.major, linked.minor, linked.patch, esc_vd, esc_ad);
 #endif
 }
+
+#endif
 
 #ifdef _WIN32
 /* K32* module-enumeration entry points live in kernel32 on Win7+;

@@ -35,7 +35,9 @@
 #include "netplay/snes_netplay.h"
 
 #include "common_rtl.h"
+#if !SNESRECOMP_IOS_NATIVE_HOST
 #include "desktop/sdl_compat.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -674,6 +676,15 @@ void snes_savestate_menu_poll_nav(uint32_t inputs, uint32_t ticks_ms)
  * SNES X. Handling those here as well would move two slots per keypress and
  * save twice per keypress. What is left is the two things the SNES pad has
  * no button for: a dedicated cancel, and jumping straight to a slot. */
+#if SNESRECOMP_IOS_NATIVE_HOST
+void snes_savestate_menu_handle_key(int key, int repeat)
+{
+    /* UIKit has no SDL key events; touch/controller navigation is routed by
+     * the native host. Keep the shared menu and netplay state API linked. */
+    (void)key;
+    (void)repeat;
+}
+#else
 void snes_savestate_menu_handle_key(int key, int repeat)
 {
     int slot = -1;
@@ -705,6 +716,8 @@ void snes_savestate_menu_handle_key(int key, int repeat)
     s_dirty = 1;
     snes_netplay_menu_cursor(s_selected);
 }
+
+#endif
 
 void snes_savestate_menu_set_compose(SnesSavestateComposeFn compose)
 {
