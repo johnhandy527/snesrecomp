@@ -1,6 +1,5 @@
 #include "ios_host.h"
 #include "common_rtl.h"
-#include "host_report.h"
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -87,9 +86,13 @@ void RtlApuUnlock(void) {
   if (s_ios_apu_lock_depth == 0) RtlAudioWaitForConsumer();
 }
 
+/* The AVAudioSourceNode pulls PCM on demand. The desktop producer-wait
+ * callback is not installed by this host, so this hook is intentionally a
+ * no-op until a native back-pressure callback is registered. */
+void RtlAudioWaitForConsumer(void) {}
+
 void Die(const char *error) __attribute__((noreturn));
 void Die(const char *error) {
-  host_report_fatal(error ? error : "Unknown native iOS host failure");
   fprintf(stderr, "Error: %s\\n", error ? error : "Unknown native iOS host failure");
   abort();
 }
