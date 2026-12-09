@@ -1,3 +1,7 @@
+#if SNESRECOMP_IOS_NATIVE_HOST && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "runner_input.h"
 #include "snes_netplay.h"
 
