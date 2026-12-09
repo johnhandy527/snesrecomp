@@ -1,3 +1,7 @@
+#if SNESRECOMP_IOS_NATIVE_HOST && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 /*
  * snes_osd.c — host OSD: FPS readout, turbo indicator, timed toasts.
  *
@@ -20,7 +24,26 @@
 #include <stdio.h>
 #include <string.h>
 
+#if SNESRECOMP_IOS_NATIVE_HOST
+#include <time.h>
+static uint32_t osd_ticks(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+    return (uint32_t)((uint64_t)now.tv_sec * 1000u +
+                      (uint64_t)now.tv_nsec / 1000000u);
+}
+static uint64_t osd_perf_counter(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+    return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+}
+static uint64_t osd_perf_frequency(void) { return 1000000000u; }
+#else
 #include "desktop/sdl_compat.h"
+static uint32_t osd_ticks(void) { return (uint32_t)osd_ticks(); }
+static uint64_t osd_perf_counter(void) { return (uint64_t)osd_perf_counter(); }
+static uint64_t osd_perf_frequency(void) { return (uint64_t)osd_perf_frequency(); }
+#endif
 
 #define OSD_MAX_CHARS  64
 #define OSD_PAD_X      2
@@ -137,7 +160,7 @@ static const uint8_t FONT8X8[95][8] = {
 /* ---- state -------------------------------------------------------------- */
 
 static char     s_msg[OSD_MAX_CHARS];
-static Uint32   s_expire_ms;
+static uint32_t   s_expire_ms;
 static int      s_msg_active;
 
 static int      s_fps_visible;
@@ -147,7 +170,7 @@ static float    s_fps_history[OSD_FPS_HISTORY];
 static float    s_fps_average;
 static int      s_fps_pos;
 static int      s_fps_filled;
-static Uint64   s_fps_last_tick;
+static uint64_t   s_fps_last_tick;
 
 /* Composed status line ("60 FPS", "60 FPS  TURBO"), rebuilt only when one of
  * its inputs actually changes — a per-frame snprintf into the toast path
@@ -164,15 +187,17 @@ static uint32_t s_img[OSD_IMG_W * OSD_IMG_H];
 static int      s_img_w;
 static int      s_img_h;
 
+#if !SNESRECOMP_IOS_NATIVE_HOST
 static SDL_Texture  *s_tex;
 static int           s_tw, s_th;
 static SDL_Renderer *s_ren;
+#endif
 
 /* ---- helpers ------------------------------------------------------------ */
 
 static int msg_visible(void) {
     if (!s_msg_active) return 0;
-    if ((int32_t)(SDL_GetTicks() - s_expire_ms) >= 0) {
+    if ((int32_t)(osd_ticks() - s_expire_ms) >= 0) {
         s_msg_active = 0;
         s_msg[0] = '\0';
         s_needs_clear = 1;
@@ -234,10 +259,10 @@ void snes_osd_set_fps_visible(int on) {
 }
 
 void snes_osd_note_frame(void) {
-    const Uint64 now = SDL_GetPerformanceCounter();
-    const Uint64 freq = SDL_GetPerformanceFrequency();
+    const uint64_t now = osd_perf_counter();
+    const uint64_t freq = osd_perf_frequency();
     if (s_fps_last_tick && freq) {
-        const Uint64 delta = now - s_fps_last_tick;
+        const uint64_t delta = now - s_fps_last_tick;
         if (delta > 0) {
             const float inst = (float)((double)freq / (double)delta);
             /* Rolling mean over the window. Subtracting the slot being
@@ -281,7 +306,7 @@ void snes_osd_push(const char *msg, int duration_ms) {
     if (!msg || !msg[0]) return;
     if (duration_ms <= 0) duration_ms = OSD_DEFAULT_MS;
     snprintf(s_msg, sizeof(s_msg), "%s", msg);
-    s_expire_ms = SDL_GetTicks() + (Uint32)duration_ms;
+    s_expire_ms = osd_ticks() + (uint32_t)duration_ms;
     s_msg_active = 1;
     s_needs_clear = 0;
     s_img_dirty = 1;
@@ -390,12 +415,12 @@ void snes_osd_note_volume(int percent) {
     if (percent != s_vol_percent) s_vol_dirty = 1;
     s_vol_percent = percent;
     s_vol_active = 1;
-    s_vol_expire_ms = SDL_GetTicks() + VOL_SHOW_MS;
+    s_vol_expire_ms = osd_ticks() + VOL_SHOW_MS;
 }
 
 static int volume_visible(void) {
     if (!s_vol_active) return 0;
-    if ((int32_t)(SDL_GetTicks() - s_vol_expire_ms) >= 0) {
+    if ((int32_t)(osd_ticks() - s_vol_expire_ms) >= 0) {
         s_vol_active = 0;
         s_needs_clear = 1;
         return 0;
@@ -472,6 +497,7 @@ int snes_osd_image(const uint32_t **pixels, int *w, int *h) {
 
 void snes_osd_present_done(void) { s_needs_clear = 0; }
 
+#if !SNESRECOMP_IOS_NATIVE_HOST
 void snes_osd_draw_sdl(struct SDL_Renderer *renderer_in) {
     SDL_Renderer *renderer = (SDL_Renderer *)renderer_in;
     if (!renderer) return;
@@ -503,3 +529,4 @@ void snes_osd_draw_sdl(struct SDL_Renderer *renderer_in) {
     }
     snes_osd_present_done();
 }
+#endif
