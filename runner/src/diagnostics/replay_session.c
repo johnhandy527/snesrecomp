@@ -16,7 +16,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if !SNESRECOMP_IOS_NATIVE_HOST
 #include "desktop/sdl_compat.h"
+#endif
 #ifdef _WIN32
 #include <direct.h>
 #include <process.h>
@@ -28,8 +30,20 @@
 #define session_mkdir(p) mkdir(p, 0755)
 #define session_pid() getpid()
 #endif
+/* This is diagnostics/transport timing only; it never feeds simulation.
+ * Keep the established SDL clock on desktop and use a POSIX monotonic clock
+ * for the native UIKit host, which intentionally has no SDL dependency. */
+#if SNESRECOMP_IOS_NATIVE_HOST
+static uint32_t session_ms(void) {
+  struct timespec now;
+  if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+  return (uint32_t)((uint64_t)now.tv_sec * 1000u +
+                    (uint64_t)now.tv_nsec / 1000000u);
+}
+#else
 /* Unsigned subtraction also handles SDL2's 32-bit millisecond wrap. */
 static uint32_t session_ms(void) { return (uint32_t)SDL_GetTicks(); }
+#endif
 
 /* Up to one hour of executions (360 x 600) per session, 16 MiB of checkpoints
  * per segment and a 256 MiB checkpoint budget across the history. */
