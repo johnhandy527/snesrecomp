@@ -40,9 +40,9 @@ static uint64_t osd_perf_counter(void) {
 static uint64_t osd_perf_frequency(void) { return 1000000000u; }
 #else
 #include "desktop/sdl_compat.h"
-static uint32_t osd_ticks(void) { return (uint32_t)osd_ticks(); }
-static uint64_t osd_perf_counter(void) { return (uint64_t)osd_perf_counter(); }
-static uint64_t osd_perf_frequency(void) { return (uint64_t)osd_perf_frequency(); }
+static uint32_t osd_ticks(void) { return (uint32_t)SDL_GetTicks(); }
+static uint64_t osd_perf_counter(void) { return (uint64_t)SDL_GetPerformanceCounter(); }
+static uint64_t osd_perf_frequency(void) { return (uint64_t)SDL_GetPerformanceFrequency(); }
 #endif
 
 #define OSD_MAX_CHARS  64
