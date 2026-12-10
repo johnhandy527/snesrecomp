@@ -26,7 +26,9 @@
 #include "recomp_hw.h"
 #include "framedump.h"
 #include "util.h"
+#if !defined(SNESRECOMP_IOS_NATIVE_HOST)
 #include "config.h"
+#endif
 #include "snes/snes.h"
 #include "snes/apu.h"
 #include "snes/joypad.h"
