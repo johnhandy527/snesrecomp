@@ -148,9 +148,6 @@ function(snesrecomp_add_game target)
     else()
         snesrecomp_target_desktop_host(${target})
     endif()
-    # Co-op IPS patching uses the shared content patch parser. Keep these
-    # sources in the native iOS archive as well as the desktop executable.
-    snesrecomp_target_content_packs(${target})
     snesrecomp_target_generated_code(${target} "${GAME_GENERATED_DIR}")
     snesrecomp_rom_identity(${target} "${CMAKE_CURRENT_SOURCE_DIR}/${_identity}")
     if(_mods STREQUAL "NONE")
@@ -394,6 +391,8 @@ function(snesrecomp_add_ios_game target)
     if(NOT _no_foreign AND _foreign_controllers)
         target_sources(${target} PRIVATE "${SNESRECOMP_RUNNER_ROOT}/src/foreign_controller.c")
     endif()
+    # The co-op IPS patcher uses the shared content patch parser.
+    snesrecomp_target_content_packs(${target})
     snesrecomp_target_generated_code(${target} "${GAME_GENERATED_DIR}")
     snesrecomp_rom_identity(${target} "${CMAKE_CURRENT_SOURCE_DIR}/${_identity}")
 
