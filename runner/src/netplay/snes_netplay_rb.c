@@ -58,6 +58,132 @@ static struct {
     int      saved_disable_render;
 } g_rb;
 
+/* Per-device JSONL trace. Rollback callbacks execute on the simulation thread. */
+static FILE *s_trace_file;
+static char s_trace_role[16] = "unknown";
+static char s_trace_session[64] = "0";
+static uint64_t s_trace_seq;
+static uint32_t s_trace_rollback_depth;
+static uint32_t s_trace_mismatch_tick, s_trace_load_tick, s_trace_target_tick, s_trace_epoch;
+static uint32_t s_trace_digest_wram, s_trace_digest_apu, s_trace_digest_ppu;
+static uint32_t s_trace_initial_digest;
+static int s_trace_connected_once, s_trace_was_disconnected;
+static const char s_trace_build_id[] = __DATE__ " " __TIME__;
+static uint64_t s_trace_resim_start, s_trace_resim_delta;
+
+static void rb_trace_escape(char *out, size_t cap, const char *in)
+{
+    size_t n = 0;
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!in) return;
+    while (*in && n + 2 < cap) {
+        unsigned char c = (unsigned char)*in++;
+        if (c == '"' || c == '\\') { out[n++] = '\\'; out[n++] = (char)c; }
+        else if (c == '\n' || c == '\r' || c == '\t') out[n++] = ' ';
+        else if (c >= 0x20) out[n++] = (char)c;
+    }
+    out[n] = '\0';
+}
+
+void snes_netplay_rb_trace_event(const char *event, uint32_t tick, int slot,
+                                 uint32_t buttons, int predicted, int replay,
+                                 uint32_t digest, const char *detail)
+{
+    char ev[64], type[64], role[24], session[80], msg[512], digest_hex[16];
+    uint32_t confirmed_through = g_rb.drv
+        ? rnet_rb_driver_confirmed_through(g_rb.drv) : 0u;
+    uint32_t from_frame = 0, to_frame = 0, through_frame = 0;
+    int confirmed = 0;
+    if (!s_trace_file) return;
+    rb_trace_escape(ev, sizeof(ev), event ? event : "event");
+    snprintf(type, sizeof(type), "%s", ev);
+    if (strcmp(ev, "session_start") == 0) snprintf(type, sizeof(type), "session_started");
+    else if (strcmp(ev, "input_local_sample") == 0) snprintf(type, sizeof(type), "input_sampled");
+    else if (strcmp(ev, "rollback_episode") == 0) {
+        snprintf(type, sizeof(type), "rollback");
+        from_frame = s_trace_target_tick;
+        to_frame = s_trace_load_tick;
+    } else if (strcmp(ev, "resim_end") == 0) {
+        snprintf(type, sizeof(type), "resimulation_complete");
+        from_frame = s_trace_load_tick;
+        through_frame = s_trace_target_tick;
+    } else if (strcmp(ev, "udp_connected") == 0) {
+        snprintf(type, sizeof(type), "%s",
+                 s_trace_connected_once && s_trace_was_disconnected ? "reconnect" : "connect");
+        s_trace_connected_once = 1;
+        s_trace_was_disconnected = 0;
+    } else if (strcmp(ev, "udp_disconnected") == 0) {
+        snprintf(type, sizeof(type), "disconnect");
+        s_trace_was_disconnected = 1;
+    } else if (strcmp(ev, "session_stop") == 0) snprintf(type, sizeof(type), "session_stopped");
+    /* Zero is the driver's "no shared frontier yet" sentinel, not a
+     * confirmed frame-zero watermark. Never compare predicted checkpoints. */
+    if (strcmp(ev, "state_digest") == 0)
+        confirmed = confirmed_through > 0u && tick <= confirmed_through;
+    rb_trace_escape(role, sizeof(role), s_trace_role);
+    rb_trace_escape(session, sizeof(session), s_trace_session);
+    rb_trace_escape(msg, sizeof(msg), detail);
+    snprintf(digest_hex, sizeof(digest_hex), "%08x", (unsigned)digest);
+    fprintf(s_trace_file,
+        "{\"schema\":\"smw.rollback.trace.v1\",\"type\":\"%s\",\"event\":\"%s\","
+        "\"seq\":%llu,\"t_ms\":%u,\"role\":\"%s\",\"peer_id\":\"%s\","
+        "\"session_id\":\"%s\",\"protocol_version\":1,\"local_player\":%u,"
+        "\"remote_player\":%u,\"build_id\":\"%s\",\"initial_digest\":\"%08x\","
+        "\"frame\":%u,\"tick\":%u,\"slot\":%d,\"buttons\":%u,"
+        "\"input_mask\":%u,\"predicted\":%d,\"replay\":%d,"
+        "\"confirmed\":%s,\"confirmed_through\":%u,\"digest\":\"%s\","
+        "\"digest_value\":%u,\"digest_wram\":%u,\"digest_apu\":%u,"
+        "\"digest_ppu\":%u,\"rollback_depth\":%u,\"mismatch_tick\":%u,"
+        "\"load_tick\":%u,\"target_tick\":%u,\"epoch\":%u,"
+        "\"from_frame\":%u,\"to_frame\":%u,\"through_frame\":%u,"
+        "\"resim_ticks\":%llu,\"resim_delta\":%llu,\"detail\":\"%s\"}\n",
+        type, ev, (unsigned long long)++s_trace_seq, (unsigned)rbe_mono_ms(),
+        role, role, session, strcmp(s_trace_role, "host") == 0 ? 1u : 2u,
+        strcmp(s_trace_role, "host") == 0 ? 2u : 1u, s_trace_build_id,
+        (unsigned)s_trace_initial_digest, (unsigned)tick, (unsigned)tick, slot,
+        (unsigned)buttons, (unsigned)buttons, predicted, replay,
+        confirmed ? "true" : "false", (unsigned)confirmed_through, digest_hex,
+        (unsigned)digest, (unsigned)s_trace_digest_wram,
+        (unsigned)s_trace_digest_apu, (unsigned)s_trace_digest_ppu,
+        (unsigned)s_trace_rollback_depth, (unsigned)s_trace_mismatch_tick,
+        (unsigned)s_trace_load_tick, (unsigned)s_trace_target_tick,
+        (unsigned)s_trace_epoch, (unsigned)from_frame, (unsigned)to_frame,
+        (unsigned)through_frame,
+        (unsigned long long)(g_rb.drv ? rnet_rb_driver_resim_ticks(g_rb.drv) : 0u),
+        (unsigned long long)s_trace_resim_delta, msg);
+    fflush(s_trace_file);
+}
+
+void snes_netplay_rb_trace_configure(const char *path, const char *role,
+                                     const char *session_id)
+{
+    if (!path || !path[0]) return;
+    if (s_trace_file) { fclose(s_trace_file); s_trace_file = NULL; }
+    snprintf(s_trace_role, sizeof(s_trace_role), "%s", role && role[0] ? role : "unknown");
+    snprintf(s_trace_session, sizeof(s_trace_session), "%s",
+             session_id && session_id[0] ? session_id : "0");
+    s_trace_seq = 0;
+    s_trace_connected_once = 0;
+    s_trace_was_disconnected = 0;
+    s_trace_initial_digest = snes_state_digest(SNES_DIGEST_PART_MASTER);
+    s_trace_file = fopen(path, "wb");
+    if (s_trace_file) {
+        setvbuf(s_trace_file, NULL, _IOLBF, 0);
+        snes_netplay_rb_trace_event("trace_open", 0, -1, 0, 0, 0, 0, path);
+    }
+}
+
+void snes_netplay_rb_trace_close(void)
+{
+    if (!s_trace_file) return;
+    snes_netplay_rb_trace_event("trace_close", snes_netplay_rb_sim_tick(),
+                                -1, 0, 0, 0, 0, "trace closed");
+    fclose(s_trace_file);
+    s_trace_file = NULL;
+}
+
+
 /* ── env ─────────────────────────────────────────────────────────────── */
 
 static int rb_env_int(const char *name, const char *generic, int def, int lo, int hi)
@@ -197,11 +323,14 @@ static void rb_host_publish(void *ctx, uint32_t tick, const RNetRbFrame *rows,
 {
     int i;
     (void)ctx;
-    (void)replay;
     for (i = 0; i < slots && i < RB_MAX_SLOTS; ++i)
         g_rb.resolved[i] = rows[i].buttons & RB_BUTTON_MASK;
     if (g_rb.b.publish)
         g_rb.b.publish(tick, g_rb.resolved, slots);
+    for (i = 0; i < slots && i < RB_MAX_SLOTS; ++i)
+        snes_netplay_rb_trace_event("input_resolved", tick, i,
+            g_rb.resolved[i], rows[i].is_predicted ? 1 : 0, replay, 0,
+            replay ? "rollback replay row" : "live admitted row");
     if (g_rb.sync_valid && g_rb.b.apply_sync_bytes)
         g_rb.b.apply_sync_bytes(g_rb.sync_bytes);
 }
@@ -238,6 +367,8 @@ static void rb_host_resim_begin(void *ctx)
 {
     (void)ctx;
     g_rb.resim_audio_cursor = RtlAudioProducerCursor();
+    snes_netplay_rb_trace_event("resim_begin", snes_netplay_rb_sim_tick(),
+                                -1, 0, 0, 1, 0, "rollback replay started");
     if (g_snes) {
         RtlApuLock();
         dsp_suspend_output_filter(g_snes->apu->dsp, true);
@@ -251,6 +382,8 @@ static void rb_host_resim_end(void *ctx)
 {
     (void)ctx;
     RtlAudioRewindProducer(g_rb.resim_audio_cursor);
+    snes_netplay_rb_trace_event("resim_end", snes_netplay_rb_sim_tick(),
+                                -1, 0, 0, 1, 0, "rollback replay finished");
     if (g_snes) {
         RtlApuLock();
         dsp_suspend_output_filter(g_snes->apu->dsp, false);
@@ -317,9 +450,14 @@ static void rb_host_neutral(void *ctx, int slot, RNetRbFrame *out)
 static void rb_host_admit_sample(void *ctx, int slot, uint32_t tick,
                                  const RNetInputSample *in)
 {
+    uint16_t buttons = 0;
     (void)ctx;
-    (void)tick;
-    if (slot == 0 && in->size >= 4) {
+    if (in && in->size >= 2)
+        buttons = (uint16_t)(in->bytes[0] | ((uint16_t)in->bytes[1] << 8));
+    snes_netplay_rb_trace_event("input_sample_admitted", tick, slot,
+                                buttons & RB_BUTTON_MASK, 0, 0, 0,
+                                "authoritative live input sample");
+    if (slot == 0 && in && in->size >= 4) {
         g_rb.sync_bytes[0] = in->bytes[2];
         g_rb.sync_bytes[1] = in->bytes[3];
         g_rb.sync_valid = 1;
@@ -379,6 +517,34 @@ static void rb_host_return_to_lobby(void *ctx)
 {
     (void)ctx;
     snes_netplay_request_return_to_lobby();
+}
+
+
+static void rb_host_log(void *ctx, const char *line)
+{
+    const char *event = "rollback_driver";
+    unsigned episode = 0, mismatch = 0, load = 0, target = 0;
+    unsigned rewind_frames = 0, replay_frames = 0, epoch = 0;
+    int slot = -1;
+    (void)ctx;
+    if (line && strstr(line, "RESIM episode") &&
+        sscanf(line, "rbe: RESIM episode #%u %*s slot=%d mismatch=%u load=%u target=%u (rewind %u frames, replay %u) epoch=%u",
+               &episode, &slot, &mismatch, &load, &target,
+               &rewind_frames, &replay_frames, &epoch) == 8) {
+        event = "rollback_episode";
+        s_trace_mismatch_tick = mismatch;
+        s_trace_load_tick = load;
+        s_trace_target_tick = target;
+        s_trace_epoch = epoch;
+        s_trace_rollback_depth = replay_frames;
+    } else if (line && strstr(line, "RB abort")) event = "rollback_abort";
+    else if (line && strstr(line, "FORK")) event = "state_fork";
+    else if (line && strstr(line, "RB follow")) event = "rollback_follow";
+    else if (line && strstr(line, "RB tip-extend")) event = "rollback_tip_extend";
+    else if (line && strstr(line, "RB chain")) event = "digest_chain";
+    snes_netplay_rb_trace_event(event, snes_netplay_rb_sim_tick(), slot,
+                                0, 0, g_rb.drv ? rnet_rb_driver_in_resim(g_rb.drv) : 0,
+                                0, line);
 }
 
 static uint32_t rb_host_now_ms(void *ctx)
@@ -526,6 +692,7 @@ int snes_netplay_rb_start(void)
     host.boot_digest_noted = &rb_host_boot_digest_noted;
     host.request_return_to_lobby = &rb_host_return_to_lobby;
     host.now_ms = &rb_host_now_ms;
+    host.log = &rb_host_log;
 
     if (!rnet_rb_driver_start(drv, &cfg, &host)) {
         rbe_snap_ring_destroy(g_rb.snaps);
@@ -572,7 +739,15 @@ int snes_netplay_rb_poll_admit(void)
 
 void snes_netplay_rb_finish_frame(void)
 {
+    uint32_t tick = rnet_rb_driver_sim_tick(g_rb.drv);
+    SnesStateDigestParts parts;
+    snes_state_digest_parts(&parts);
+    s_trace_digest_wram = parts.wram;
+    s_trace_digest_apu = parts.apu;
+    s_trace_digest_ppu = parts.ppu;
     rnet_rb_driver_finish_frame(g_rb.drv);
+    snes_netplay_rb_trace_event("state_digest", tick, -1, 0, 0, 0,
+                                parts.master, "post-simulation frame digest");
 }
 
 /* ── diagnostics ─────────────────────────────────────────────────────── */

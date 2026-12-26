@@ -81,6 +81,14 @@ void snes_netplay_rb_set_default(int on);
  * it normally performs after RtlRunFrame. Never present/sleep/sample here.
  * NULL retains the legacy RtlRunFrame-only replay. Register before start. */
 void snes_netplay_rb_set_replay_frame(void (*run)(uint32_t inputs, uint32_t tick));
+/* Configure a per-device JSONL trace destination before starting netplay. */
+void snes_netplay_rb_trace_configure(const char *path, const char *role,
+                                    const char *session_id);
+void snes_netplay_rb_trace_event(const char *event, uint32_t tick, int slot,
+                                 uint32_t buttons, int predicted, int replay,
+                                 uint32_t digest, const char *detail);
+void snes_netplay_rb_trace_close(void);
+
 
 void snes_netplay_rb_bind(const SnesNetplayRbBindings *b);
 int  snes_netplay_rb_start(void);
